@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# A merge to main whose module version has no release yet releases it:
+# the version in MODULE.bazel's module() call, <major>.<minor>.<patch>,
+# becomes the tag v<version>, the module's source is released there
+# (module-release.yml) and published to the registry (publish.yml).
+#
+# Nothing happens when v<version> exists, so a merge that leaves the
+# version alone releases nothing. NVC binaries (nvc-* tags) are not made
+# here: a new binary is built from a pushed nvc-* tag, and its checksum
+# reaches nvc/versions.bzl only through a reviewed pull request.
+#
+# A pull request that changes MODULE.bazel runs the version check only,
+# so a version this workflow cannot read fails there, not after the merge.
+#
+# Every step runs in this one workflow run, as jobs calling the reusable
+# workflows. Nothing waits for a tag or release made with the workflow's
+# own token to start another workflow: such a tag or release starts none.
+name: tag
+
+on:
+  push:
+    branches: [main]
+    paths: ["MODULE.bazel"]
+  pull_request:
+    paths: ["MODULE.bazel"]
+
+permissions:
+  contents: read
+
+# Releases from main run one at a time, so two runs never make the same
+# release. GitHub keeps at most one run waiting: with three merges that
+# change MODULE.bazel in quick succession, the middle one's run may be
+# dropped, and the version it raised then gets no release by itself (a
+# hand-pushed tag releases it). Pull request checks run side by side.
+concurrency:
+  group: tag-${{ github.event_name == 'push' && 'main' || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      new: ${{ steps.version.outputs.new }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: The module's version, and whether it has a tag
+        id: version
+        run: |
+          set -o errexit -o nounset -o pipefail
+          # The version keyword of the module() call, read by Python's
+          # parser: MODULE.bazel is Starlark, which it parses.
+          version="$(python3 - <<'PY'
+          import ast
+          tree = ast.parse(open("MODULE.bazel").read())
+          found = [
+              k.value.value
+              for n in tree.body
+              if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)
+              and getattr(n.value.func, "id", "") == "module"
+              for k in n.value.keywords
+              if k.arg == "version" and isinstance(k.value, ast.Constant)
+          ]
+          print(found[0] if len(found) == 1 else "")
+          PY
+          )"
+          if ! [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "module version '${version}' is not <major>.<minor>.<patch>" >&2
+            exit 1
+          fi
+          tag="v${version}"
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+          # Assigned first, so that a failing ls-remote stops the job.
+          existing="$(git ls-remote --tags origin "refs/tags/${tag}")"
+          if [[ -n "${existing}" ]]; then
+            echo "::notice::${tag} exists; nothing to release"
+            echo "new=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "${tag} would be released from ${GITHUB_SHA}"
+            echo "new=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+  release:
+    needs: version
+    if: github.event_name == 'push' && needs.version.outputs.new == 'true'
+    uses: ./.github/workflows/module-release.yml
+    with:
+      tag: ${{ needs.version.outputs.tag }}
+      commit: ${{ github.sha }}
+      new: true
+    permissions:
+      contents: write
+
+  publish:
+    needs: [version, release]
+    uses: ./.github/workflows/publish.yml
+    with:
+      tag_name: ${{ needs.version.outputs.tag }}
+    secrets: inherit
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write

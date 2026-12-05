@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Releases this module's own source, which the registry points at, as
+# bazel_toolchains_nvc-<tag>.zip on the release <tag>, made on <commit>.
+#
+# Called by release.yml for a pushed v tag, and by tag.yml when a merge
+# to main has a module version without a release.
+#
+# With new, the tag must not exist: the release is first made as a draft,
+# which has no tag yet, with its zip, and only then published, which
+# creates the tag. So the tag never exists without its zip, and a
+# release that is already there is never changed: the registry pins the
+# zip's checksum.
+name: module release
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "The release tag, v<module version>"
+        required: true
+        type: string
+      commit:
+        description: "The commit to release"
+        required: true
+        type: string
+      new:
+        description: "The release and its tag must not exist yet"
+        required: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  module:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.commit }}
+
+      - name: The module's own source, which the registry points at
+        uses: thedoctor0/zip-release@7fddfdd07cadb5b8c6c0dbcdcec17f8cd7784b80 # 0.7.5
+        with:
+          type: "zip"
+          filename: "bazel_toolchains_nvc-${{ inputs.tag }}.zip"
+          exclusions: "*.git* /bazel-* /out/* /cache/*"
+
+      # A pushed tag: as before, the release may already exist (made in
+      # the web interface) and gets the zip.
+      - name: Publish the release
+        if: ${{ !inputs.new }}
+        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1.21.0
+        with:
+          tag: ${{ inputs.tag }}
+          commit: ${{ inputs.commit }}
+          allowUpdates: true
+          artifacts: "bazel_toolchains_nvc-${{ inputs.tag }}.zip"
+
+      # A new release: a draft with its zip. This fails if a published
+      # release with the tag exists. A draft left by a failed run is not
+      # reused; a new draft is made, and the old one can be deleted.
+      - name: Make the release as a draft
+        if: ${{ inputs.new }}
+        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1.21.0
+        with:
+          tag: ${{ inputs.tag }}
+          commit: ${{ inputs.commit }}
+          draft: true
+          allowUpdates: false
+          artifacts: "bazel_toolchains_nvc-${{ inputs.tag }}.zip"
+
+      - name: Publish the draft, which creates the tag
+        if: ${{ inputs.new }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --draft=false

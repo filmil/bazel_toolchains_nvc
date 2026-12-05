@@ -83,7 +83,7 @@ It is built in an Ubuntu 20.04 container for that reason, pinned by digest.
    checks the binary before it is published: that it needs only the C
    library, that it reports LLVM, and that it simulates a design.
 3. Check the build provenance of both tarballs, then put the checksum of
-   the verified binary tarball into `nvc/versions.bzl`:
+   the verified binary tarball into `nvc/versions.bzl`, in a pull request:
 
         gh release download nvc-<version> -R filmil/bazel_toolchains_nvc \
             -p 'nvc-<version>-*.tar.gz'
@@ -102,14 +102,19 @@ It is built in an Ubuntu 20.04 container for that reason, pinned by digest.
    Before pushing a tag, a manual run of the workflow (`gh workflow run
    release.yml -R filmil/bazel_toolchains_nvc -f nvc_version=<version>`)
    exercises the build and the attestation step without publishing.
-4. Release the module with a `v<version>` tag. Then publish it to
-   filmil/bazel-registry by hand: a release that a workflow makes does not
-   start other workflows, so the publication does not start by itself.
+4. Raise the module's version in `MODULE.bazel`, `<major>.<minor>.<patch>`,
+   in that pull request. When it merges, the `tag` workflow sees that
+   `v<version>` does not exist, tags it, releases the module's source there
+   and publishes it to filmil/bazel-registry, which opens a pull request
+   there; merge it. A merge whose version already has a tag releases
+   nothing. A pull request that changes `MODULE.bazel` checks that the
+   version can be read.
+
+   Pushing a `v<version>` tag by hand does the same, if the tag is the
+   module's version at that commit. To publish an existing tag again:
 
         gh workflow run publish.yml -R filmil/bazel_toolchains_nvc \
             -f tag_name=v<version>
-
-   It opens a pull request in filmil/bazel-registry; merge it.
 
 To build the same tarball locally:
 
