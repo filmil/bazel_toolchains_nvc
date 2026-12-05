@@ -124,14 +124,51 @@ jobs:
             ${{ steps.sums.outputs.bin }}
             ${{ steps.sums.outputs.src }}
 
-  # The module's own source, which the registry points at. A merge to
-  # main that raises the module's version does the same (tag.yml).
-  module:
+  # A pushed v tag releases and publishes the module only if it is
+  # v<version> of the module() call at that commit, <major>.<minor>.<patch>.
+  module-version:
     if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: The tag names the module's version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -o errexit -o nounset -o pipefail
+          version="$(python3 - <<'PY'
+          import ast
+          tree = ast.parse(open("MODULE.bazel").read())
+          found = [
+              k.value.value
+              for n in tree.body
+              if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)
+              and getattr(n.value.func, "id", "") == "module"
+              for k in n.value.keywords
+              if k.arg == "version" and isinstance(k.value, ast.Constant)
+          ]
+          print(found[0] if len(found) == 1 else "")
+          PY
+          )"
+          if ! [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "module version '${version}' is not <major>.<minor>.<patch>" >&2
+            exit 1
+          fi
+          if [[ "${TAG}" != "v${version}" ]]; then
+            echo "tag ${TAG} is not v${version}, the module's version here" >&2
+            exit 1
+          fi
+
+  # The module's own source, which the registry points at. A merge to
+  # main whose module version has no release does the same (tag.yml).
+  module:
+    needs: module-version
     uses: ./.github/workflows/module-release.yml
     with:
       tag: ${{ github.ref_name }}
       commit: ${{ github.sha }}
+      new: false
     permissions:
       contents: write
 

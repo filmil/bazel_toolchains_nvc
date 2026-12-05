@@ -11,9 +11,10 @@ name: "Publish to my Bazel registry"
 on:
   release:
     types: [published]
-  # From tag.yml, after a merge to main raised the module's version. A
-  # release made with the workflow's own token does not start this
-  # workflow by itself.
+  # From tag.yml (a merge to main whose module version had no release) and
+  # release.yml (a pushed v tag), after they made the release. A release
+  # made with the workflow's own token does not start this workflow by
+  # itself.
   workflow_call:
     inputs:
       tag_name:
@@ -30,7 +31,8 @@ on:
 jobs:
   publish:
     # A binary release is not a module release. A tag given by hand
-    # (workflow_dispatch) or by tag.yml (workflow_call) is a module's.
+    # (workflow_dispatch) or by tag.yml or release.yml (workflow_call) is
+    # a module's.
     if: >-
       inputs.tag_name != '' ||
       startsWith(github.event.release.tag_name, 'v0') ||

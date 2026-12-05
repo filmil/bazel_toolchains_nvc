@@ -1,30 +1,40 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# A merge to main that raises the module's version releases it: the
-# version in MODULE.bazel's module() call becomes the tag v<version>, the
-# module's source is released there (module-release.yml) and published to
-# the registry (publish.yml).
+# A merge to main whose module version has no release yet releases it:
+# the version in MODULE.bazel's module() call, <major>.<minor>.<patch>,
+# becomes the tag v<version>, the module's source is released there
+# (module-release.yml) and published to the registry (publish.yml).
 #
-# Nothing happens when the tag already exists, so a merge that leaves the
+# Nothing happens when v<version> exists, so a merge that leaves the
 # version alone releases nothing. NVC binaries (nvc-* tags) are not made
 # here: a new binary is built from a pushed nvc-* tag, and its checksum
 # reaches nvc/versions.bzl only through a reviewed pull request.
 #
-# Tags and releases made with the workflow's own token start no other
-# workflow, so release.yml and publish.yml's own triggers do not run
-# again for them.
+# A pull request that changes MODULE.bazel runs the version check only,
+# so a version this workflow cannot read fails there, not after the merge.
+#
+# Every step runs in this one workflow run, as jobs calling the reusable
+# workflows. Nothing waits for a tag or release made with the workflow's
+# own token to start another workflow: such a tag or release starts none.
 name: tag
 
 on:
   push:
     branches: [main]
     paths: ["MODULE.bazel"]
+  pull_request:
+    paths: ["MODULE.bazel"]
 
 permissions:
   contents: read
 
+# Releases from main run one at a time, so two runs never make the same
+# release. GitHub keeps at most one run waiting: with three merges that
+# change MODULE.bazel in quick succession, the middle one's run may be
+# dropped, and the version it raised then gets no release by itself (a
+# hand-pushed tag releases it). Pull request checks run side by side.
 concurrency:
-  group: tag
+  group: tag-${{ github.event_name == 'push' && 'main' || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -40,31 +50,46 @@ jobs:
         id: version
         run: |
           set -o errexit -o nounset -o pipefail
-          # version = "..." inside the module(...) call.
-          version="$(awk '/^module\(/ { m = 1 } m && /^ *version *= *"/ {
-              v = $0; sub(/^[^"]*"/, "", v); sub(/".*$/, "", v); print v; exit }
-            m && /^\)/ { exit }' MODULE.bazel)"
+          # The version keyword of the module() call, read by Python's
+          # parser: MODULE.bazel is Starlark, which it parses.
+          version="$(python3 - <<'PY'
+          import ast
+          tree = ast.parse(open("MODULE.bazel").read())
+          found = [
+              k.value.value
+              for n in tree.body
+              if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)
+              and getattr(n.value.func, "id", "") == "module"
+              for k in n.value.keywords
+              if k.arg == "version" and isinstance(k.value, ast.Constant)
+          ]
+          print(found[0] if len(found) == 1 else "")
+          PY
+          )"
           if ! [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "module version '${version}' is not <major>.<minor>.<patch>" >&2
             exit 1
           fi
           tag="v${version}"
           echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
-          if [[ -n "$(git ls-remote --tags origin "refs/tags/${tag}")" ]]; then
+          # Assigned first, so that a failing ls-remote stops the job.
+          existing="$(git ls-remote --tags origin "refs/tags/${tag}")"
+          if [[ -n "${existing}" ]]; then
             echo "::notice::${tag} exists; nothing to release"
             echo "new=false" >> "${GITHUB_OUTPUT}"
           else
-            echo "release ${tag} of ${GITHUB_SHA}"
+            echo "${tag} would be released from ${GITHUB_SHA}"
             echo "new=true" >> "${GITHUB_OUTPUT}"
           fi
 
   release:
     needs: version
-    if: needs.version.outputs.new == 'true'
+    if: github.event_name == 'push' && needs.version.outputs.new == 'true'
     uses: ./.github/workflows/module-release.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
       commit: ${{ github.sha }}
+      new: true
     permissions:
       contents: write
 
