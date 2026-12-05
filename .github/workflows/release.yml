@@ -124,22 +124,26 @@ jobs:
             ${{ steps.sums.outputs.bin }}
             ${{ steps.sums.outputs.src }}
 
+  # The module's own source, which the registry points at. A merge to
+  # main that raises the module's version does the same (tag.yml).
   module:
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+    uses: ./.github/workflows/module-release.yml
+    with:
+      tag: ${{ github.ref_name }}
+      commit: ${{ github.sha }}
+    permissions:
+      contents: write
 
-      - name: The module's own source, which the registry points at
-        uses: thedoctor0/zip-release@7fddfdd07cadb5b8c6c0dbcdcec17f8cd7784b80 # 0.7.5
-        with:
-          type: "zip"
-          filename: "bazel_toolchains_nvc-${{ github.ref_name }}.zip"
-          exclusions: "*.git* /bazel-* /out/* /cache/*"
-
-      - name: Publish the release
-        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1.21.0
-        with:
-          tag: ${{ github.ref_name }}
-          allowUpdates: true
-          artifacts: "bazel_toolchains_nvc-${{ github.ref_name }}.zip"
+  # The release above is made with the workflow's own token, so it does
+  # not start publish.yml by itself.
+  publish:
+    needs: module
+    uses: ./.github/workflows/publish.yml
+    with:
+      tag_name: ${{ github.ref_name }}
+    secrets: inherit
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
